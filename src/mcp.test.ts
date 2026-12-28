@@ -77,10 +77,22 @@ async function exchange(messages: Record<string, unknown>[]): Promise<JsonRpcRes
     stderr: "pipe",
   });
   child.stdin.write(`${messages.map((message) => JSON.stringify(message)).join("\n")}\n`);
-  child.stdin.end();
+  child.stdin.flush();
+
+  // The server drops in-flight requests at stdin EOF, so close it only once every request is answered.
+  const requestCount = messages.filter((message) => message.id !== undefined).length;
+  async function readResponses(): Promise<string> {
+    const decoder = new TextDecoder();
+    let output = "";
+    for await (const chunk of child.stdout) {
+      output += decoder.decode(chunk, { stream: true });
+      if (output.split("\n").length > requestCount) child.stdin.end();
+    }
+    return output;
+  }
 
   const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
+    readResponses(),
     new Response(child.stderr).text(),
     child.exited,
   ]);
